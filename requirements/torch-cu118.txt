@@ -1,0 +1,5 @@
+# PyTorch CUDA 11.8 wheels (Leonardo BOOSTER / driver CUDA 12.2).
+# Usage:
+#   pip install -r requirements/torch-cu118.txt
+--index-url https://download.pytorch.org/whl/cu118
+torch

@@ -1,0 +1,17 @@
+# Training and submission outputs
+outputs/
+submissions/
+*.pt
+*.nc
+
+# Python
+__pycache__/
+*.py[cod]
+.eggs/
+dist/
+build/
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
