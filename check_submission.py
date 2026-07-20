@@ -223,8 +223,8 @@ def main() -> None:
     parser.add_argument("submission", help="Path to submission NetCDF.")
     parser.add_argument(
         "--data-root",
-        required=True,
-        help="Path to NZ_domain data root (used for reference lat/lon from training target).",
+        default="/leonardo/home/userexternal/jgonzal4/NZ_domain_student",
+        help="Path to NZ domain student data root (used for reference lat/lon from training target).",
     )
     args = parser.parse_args()
 

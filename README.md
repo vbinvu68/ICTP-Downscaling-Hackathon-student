@@ -19,12 +19,16 @@ Your goal: learn the mapping from coarse predictors (16×16, 15 atmospheric vari
 
 ## 1. Data
 
-Ask the organizers for the shared path to the NZ domain data on Leonardo. In the commands below, replace `/path/to/NZ_domain` with that path.
-
-Expected layout:
+Student data on Leonardo:
 
 ```
-NZ_domain/
+/leonardo/home/userexternal/jgonzal4/NZ_domain_student
+```
+
+Layout:
+
+```
+NZ_domain_student/
 ├── train/Emulator_hist_future/
 │   ├── predictors/ACCESS-CM2_1961-1980_2080-2099.nc
 │   ├── predictors/Static_fields.nc          # optional orography
@@ -39,7 +43,7 @@ NZ_domain/
 ```python
 import xarray as xr
 
-data_root = "/path/to/NZ_domain"
+data_root = "/leonardo/home/userexternal/jgonzal4/NZ_domain_student"
 predictors = xr.open_dataset(f"{data_root}/train/Emulator_hist_future/predictors/ACCESS-CM2_1961-1980_2080-2099.nc")
 target = xr.open_dataset(f"{data_root}/train/Emulator_hist_future/target/pr_tasmax_ACCESS-CM2_1961-1980_2080-2099.nc")
 print(predictors.dims)   # time=14600, lat=16, lon=16
@@ -92,7 +96,7 @@ We provide a minimal **DeepESD-style CNN** in [`model.py`](model.py). You are en
 
 ```bash
 python train.py \
-  --data-root /path/to/NZ_domain \
+  --data-root /leonardo/home/userexternal/jgonzal4/NZ_domain_student \
   --epochs 10 \
   --output-dir outputs
 ```
@@ -109,7 +113,7 @@ Run inference on the **mid-century perfect predictors** and write a single NetCD
 
 ```bash
 python make_submission.py \
-  --data-root /path/to/NZ_domain \
+  --data-root /leonardo/home/userexternal/jgonzal4/NZ_domain_student \
   --model-dir outputs \
   --team-name my_team \
   --output-dir submissions
@@ -122,7 +126,8 @@ Output: `submissions/my_team.nc`
 Before sending the file to the organizers, validate it:
 
 ```bash
-python check_submission.py submissions/my_team.nc --data-root /path/to/NZ_domain
+python check_submission.py submissions/my_team.nc \
+  --data-root /leonardo/home/userexternal/jgonzal4/NZ_domain_student
 ```
 
 The checker verifies:

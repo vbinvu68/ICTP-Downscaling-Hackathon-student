@@ -71,8 +71,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train baseline DeepESD for precipitation.")
     parser.add_argument(
         "--data-root",
-        required=True,
-        help="Path to NZ_domain data root (contains train/ and test/).",
+        default="/leonardo/home/userexternal/jgonzal4/NZ_domain_student",
+        help="Path to NZ domain student data root (contains train/ and test/).",
     )
     parser.add_argument("--epochs", type=int, default=10, help="Number of training epochs.")
     parser.add_argument("--batch-size", type=int, default=32, help="Batch size.")

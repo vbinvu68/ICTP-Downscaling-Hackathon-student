@@ -18,7 +18,11 @@ from model import DeepESD
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a precipitation submission NetCDF.")
-    parser.add_argument("--data-root", required=True, help="Path to NZ_domain data root.")
+    parser.add_argument(
+        "--data-root",
+        default="/leonardo/home/userexternal/jgonzal4/NZ_domain_student",
+        help="Path to NZ domain student data root.",
+    )
     parser.add_argument("--model-dir", default="outputs", help="Directory with model.pt and stats.")
     parser.add_argument("--team-name", required=True, help="Team name (used for output filename).")
     parser.add_argument("--output-dir", default="submissions", help="Directory for submission file.")
