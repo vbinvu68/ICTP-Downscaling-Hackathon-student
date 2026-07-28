@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -16,22 +17,53 @@ import xarray as xr
 from model import DeepESD
 
 
+def _validate_model_name(name: str) -> str:
+    """Reject empty names and path separators so each run maps to one folder."""
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise SystemExit(
+            "Invalid --model-name: use a plain name without path separators "
+            "(e.g. baseline_cnn or deepesd_v2)."
+        )
+    return name
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a precipitation submission NetCDF.")
     parser.add_argument(
         "--data-root",
-        default="/leonardo/home/userexternal/jgonzal4/NZ_domain_student",
+        default="$WORK/NZ_domain_student",
         help="Path to NZ domain student data root.",
     )
-    parser.add_argument("--model-dir", default="outputs", help="Directory with model.pt and stats.")
+    parser.add_argument(
+        "--model-name",
+        required=True,
+        help="Name of a trained model under --models-dir (must match train.py --model-name).",
+    )
+    parser.add_argument(
+        "--models-dir",
+        default="outputs",
+        help="Parent directory containing named model folders (default: outputs).",
+    )
     parser.add_argument("--team-name", required=True, help="Team name (used for output filename).")
-    parser.add_argument("--output-dir", default="submissions", help="Directory for submission file.")
+    parser.add_argument(
+        "--output-dir",
+        default="submissions",
+        help="Directory for submission file (local; copy to $WORK/hackathon-submissions after checking).",
+    )
     args = parser.parse_args()
 
-    data_root = Path(args.data_root)
-    model_dir = Path(args.model_dir)
-    output_dir = Path(args.output_dir)
+    model_name = _validate_model_name(args.model_name)
+    data_root = Path(os.path.expandvars(args.data_root)).expanduser()
+    model_dir = Path(os.path.expandvars(args.models_dir)).expanduser() / model_name
+    output_dir = Path(os.path.expandvars(args.output_dir)).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    if not model_dir.is_dir():
+        raise SystemExit(
+            f"Model '{model_name}' not found at {model_dir}. "
+            "Train it first with: python train.py --model-name "
+            f"{model_name} ..."
+        )
 
     meta = json.loads((model_dir / "training_meta.json").read_text())
     stats = xr.open_dataset(model_dir / "predictor_stats.nc")
@@ -87,6 +119,7 @@ def main() -> None:
         attrs={
             "title": "ICTP Summer School submission",
             "team_name": args.team_name,
+            "model_name": model_name,
             "experiment": "Emulator_hist_future",
             "evaluation_experiment": "Perfect_interpolation",
             "variable": "pr",
@@ -96,7 +129,7 @@ def main() -> None:
 
     out_path = output_dir / f"{args.team_name}.nc"
     submission.to_netcdf(out_path)
-    print(f"Wrote submission to {out_path}")
+    print(f"Wrote submission to {out_path} (model: {model_name})")
 
     predictors.close()
     reference.close()

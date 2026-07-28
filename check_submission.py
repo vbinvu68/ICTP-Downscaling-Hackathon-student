@@ -9,6 +9,7 @@ Reference lat/lon are taken from the training target under --data-root.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
@@ -223,12 +224,14 @@ def main() -> None:
     parser.add_argument("submission", help="Path to submission NetCDF.")
     parser.add_argument(
         "--data-root",
-        default="/leonardo/home/userexternal/jgonzal4/NZ_domain_student",
+        default="$WORK/NZ_domain_student",
         help="Path to NZ domain student data root (used for reference lat/lon from training target).",
     )
     args = parser.parse_args()
 
-    report = validate(args.submission, Path(args.data_root))
+    submission = Path(os.path.expandvars(args.submission)).expanduser()
+    data_root = Path(os.path.expandvars(args.data_root)).expanduser()
+    report = validate(submission, data_root)
     print(format_report(report))
     sys.exit(0 if report.is_valid else 1)
 

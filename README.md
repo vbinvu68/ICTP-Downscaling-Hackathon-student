@@ -22,7 +22,7 @@ Your goal: learn the mapping from coarse predictors (16×16, 15 atmospheric vari
 Student data on Leonardo:
 
 ```
-/leonardo/home/userexternal/jgonzal4/NZ_domain_student
+$WORK/NZ_domain_student
 ```
 
 Layout:
@@ -41,9 +41,10 @@ NZ_domain_student/
 ### Quick inspection with xarray
 
 ```python
+import os
 import xarray as xr
 
-data_root = "/leonardo/home/userexternal/jgonzal4/NZ_domain_student"
+data_root = os.path.expandvars("$WORK/NZ_domain_student")
 predictors = xr.open_dataset(f"{data_root}/train/Emulator_hist_future/predictors/ACCESS-CM2_1961-1980_2080-2099.nc")
 target = xr.open_dataset(f"{data_root}/train/Emulator_hist_future/target/pr_tasmax_ACCESS-CM2_1961-1980_2080-2099.nc")
 print(predictors.dims)   # time=14600, lat=16, lon=16
@@ -94,40 +95,47 @@ conda activate ictp-hackathon
 
 We provide a minimal **DeepESD-style CNN** in [`model.py`](model.py). You are encouraged to improve it (deeper network, orography, different loss for precipitation, etc.).
 
+Give each training run a **model name**. Artifacts are stored under `outputs/<model-name>/` so you can keep several models side by side:
+
 ```bash
 python train.py \
-  --data-root /leonardo/home/userexternal/jgonzal4/NZ_domain_student \
+  --data-root $WORK/NZ_domain_student \
+  --model-name baseline_cnn \
   --epochs 10 \
   --output-dir outputs
 ```
 
 This saves:
 
-- `outputs/model.pt` — model weights
-- `outputs/predictor_stats.nc` — normalization statistics
-- `outputs/training_meta.json` — metadata
+- `outputs/baseline_cnn/model.pt` — model weights
+- `outputs/baseline_cnn/predictor_stats.nc` — normalization statistics
+- `outputs/baseline_cnn/training_meta.json` — metadata
+
+Train another variant with a different `--model-name` (e.g. `deepesd_v2`) when you experiment.
 
 ## 4. Generate your submission
 
-Run inference on the **mid-century perfect predictors** and write a single NetCDF:
+Select which trained model to use with `--model-name`, then write a single NetCDF **in your working directory**:
 
 ```bash
 python make_submission.py \
-  --data-root /leonardo/home/userexternal/jgonzal4/NZ_domain_student \
-  --model-dir outputs \
+  --data-root $WORK/NZ_domain_student \
+  --model-name baseline_cnn \
   --team-name my_team \
   --output-dir submissions
 ```
+
+`--model-name` must match a folder under `outputs/` from a previous `train.py` run.
 
 Output: `submissions/my_team.nc`
 
 ## 5. Check your submission
 
-Before sending the file to the organizers, validate it:
+Before transferring the file, validate the format:
 
 ```bash
 python check_submission.py submissions/my_team.nc \
-  --data-root /leonardo/home/userexternal/jgonzal4/NZ_domain_student
+  --data-root $WORK/NZ_domain_student
 ```
 
 The checker verifies:
@@ -140,7 +148,13 @@ The checker verifies:
 
 ## 6. Submit
 
-Send `my_team.nc` to the organizers (email, shared folder, etc.). Ranking is done by the organizers against the held-out mid-century target.
+Once the checker passes, copy your file into the shared submissions folder:
+
+```bash
+cp submissions/my_team.nc $WORK/hackathon-submissions/
+```
+
+Ranking is done by the organizers against the held-out mid-century target.
 
 ## Submission requirements
 

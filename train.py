@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -67,12 +68,27 @@ def load_training_data(data_root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
     return x_arr, y_arr, stats
 
 
+def _validate_model_name(name: str) -> str:
+    """Reject empty names and path separators so each run maps to one folder."""
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise SystemExit(
+            "Invalid --model-name: use a plain name without path separators "
+            "(e.g. baseline_cnn or deepesd_v2)."
+        )
+    return name
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train baseline DeepESD for precipitation.")
     parser.add_argument(
         "--data-root",
-        default="/leonardo/home/userexternal/jgonzal4/NZ_domain_student",
+        default="$WORK/NZ_domain_student",
         help="Path to NZ domain student data root (contains train/ and test/).",
+    )
+    parser.add_argument(
+        "--model-name",
+        required=True,
+        help="Name for this trained model (creates outputs/<model-name>/).",
     )
     parser.add_argument("--epochs", type=int, default=10, help="Number of training epochs.")
     parser.add_argument("--batch-size", type=int, default=32, help="Batch size.")
@@ -80,12 +96,13 @@ def main() -> None:
     parser.add_argument(
         "--output-dir",
         default="outputs",
-        help="Directory to save model checkpoint and normalization stats.",
+        help="Parent directory for named model folders (default: outputs).",
     )
     args = parser.parse_args()
 
-    data_root = Path(args.data_root)
-    output_dir = Path(args.output_dir)
+    model_name = _validate_model_name(args.model_name)
+    data_root = Path(os.path.expandvars(args.data_root)).expanduser()
+    output_dir = Path(os.path.expandvars(args.output_dir)).expanduser() / model_name
     output_dir.mkdir(parents=True, exist_ok=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -126,6 +143,7 @@ def main() -> None:
     stats_ds.to_netcdf(stats_path)
 
     meta = {
+        "model_name": model_name,
         "model_path": str(model_path),
         "stats_path": str(stats_path),
         "n_predictors": stats["n_predictors"],
@@ -133,8 +151,9 @@ def main() -> None:
         "grid_shape": [128, 128],
     }
     (output_dir / "training_meta.json").write_text(json.dumps(meta, indent=2))
-    print(f"Saved model to {model_path}")
-    print(f"Saved predictor stats to {stats_path}")
+    print(f"Saved model '{model_name}' under {output_dir}")
+    print(f"  weights: {model_path}")
+    print(f"  stats:   {stats_path}")
 
 
 if __name__ == "__main__":
