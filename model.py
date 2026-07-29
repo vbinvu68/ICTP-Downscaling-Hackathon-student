@@ -135,3 +135,112 @@ class DeepESDOrogUpsample(nn.Module):
         out = torch.relu(self.head_conv_1(combined))
         out = self.head_conv_2(out)  # (batch, 1, 128, 128)
         return out.squeeze(1)  # (batch, 128, 128)
+
+
+class DeepESDLearnedUpsample(nn.Module):
+    """
+    DeepESD variant with a real, learned upsampling path instead of the
+    baseline's flatten-to-dense layer.
+
+    Background: the original `DeepESD` runs 3 conv layers at 16x16, then
+    flattens straight to a dense layer producing the 128x128 output --
+    there is no real upsampling path, just a giant fully-connected layer
+    doing all the work of "inventing" the extra resolution.
+
+    A prior experiment (`DeepESDOrogUpsample`) tried a *fixed* upsample
+    (`nn.Upsample`, bilinear interpolation -- no learnable parameters) and
+    found it performed substantially worse than the baseline (val loss
+    ~75 vs. ~51). The likely reason: a fixed resize can only stretch
+    existing values smoothly, it cannot learn to reconstruct detail.
+
+    This class instead uses a stack of `nn.ConvTranspose2d` layers, which
+    *do* have learnable weights, to upsample in stages: 16x16 -> 32x32 ->
+    64x64 -> 128x128, with a regular conv after each doubling to let the
+    network refine the enlarged features before the next stage. This is
+    standard practice in image super-resolution / segmentation
+    architectures and is expected to substantially outperform both the
+    original flatten-to-dense baseline and the fixed-bilinear-upsample
+    experiment.
+
+    Orography, if desired, should be included the same way as in the
+    original `DeepESD` pipeline: as one more channel in `n_predictors`,
+    already coarsened to 16x16 by `train.py`'s `load_static_orography`
+    (see `train.py`). No special handling is needed here, since this class
+    takes the same flat "predictor channels in, spatial map out" contract
+    as `DeepESD` -- only the internal architecture differs.
+
+    Parameters
+    ----------
+    n_predictors : int
+        Number of input predictor channels (atmospheric variables, plus
+        orography if included as an extra channel -- e.g. 16 total if
+        using the 15 atmospheric variables + 1 coarsened orography field).
+    feature_filters : tuple[int, int, int], optional
+        Convolution layer output channels for the 16x16 feature-extraction
+        stage (same role as `hidden_filters` in `DeepESD`).
+    upsample_filters : tuple[int, int, int], optional
+        Output channels after each of the three upsampling stages
+        (16x16->32x32, 32x32->64x64, 64x64->128x128 respectively).
+    """
+
+    def __init__(
+        self,
+        n_predictors: int,
+        feature_filters: tuple[int, int, int] = (50, 25, 16),
+        upsample_filters: tuple[int, int, int] = (32, 16, 8),
+    ) -> None:
+        super().__init__()
+        f1, f2, f3 = feature_filters
+        u1, u2, u3 = upsample_filters
+
+        # Feature extraction at native 16x16 resolution (same role as
+        # DeepESD's conv stack, but keeps more channels going into the
+        # upsampling path instead of collapsing to a single channel).
+        self.conv_1 = nn.Conv2d(n_predictors, f1, kernel_size=3, padding=1)
+        self.conv_2 = nn.Conv2d(f1, f2, kernel_size=3, padding=1)
+        self.conv_3 = nn.Conv2d(f2, f3, kernel_size=3, padding=1)
+
+        # Stage 1: 16x16 -> 32x32
+        self.up_1 = nn.ConvTranspose2d(f3, u1, kernel_size=4, stride=2, padding=1)
+        self.refine_1 = nn.Conv2d(u1, u1, kernel_size=3, padding=1)
+
+        # Stage 2: 32x32 -> 64x64
+        self.up_2 = nn.ConvTranspose2d(u1, u2, kernel_size=4, stride=2, padding=1)
+        self.refine_2 = nn.Conv2d(u2, u2, kernel_size=3, padding=1)
+
+        # Stage 3: 64x64 -> 128x128
+        self.up_3 = nn.ConvTranspose2d(u2, u3, kernel_size=4, stride=2, padding=1)
+        self.refine_3 = nn.Conv2d(u3, u3, kernel_size=3, padding=1)
+
+        # Final 1-channel output conv, producing the precipitation map.
+        self.out_conv = nn.Conv2d(u3, 1, kernel_size=3, padding=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Parameters
+        ----------
+        x : torch.Tensor
+            Shape (batch, n_predictors, 16, 16) -- standardized predictors
+            (atmospheric variables, optionally including a coarsened
+            orography channel -- same input contract as DeepESD).
+
+        Returns
+        -------
+        torch.Tensor
+            Shape (batch, 128, 128) -- predicted precipitation field.
+        """
+        x = torch.relu(self.conv_1(x))
+        x = torch.relu(self.conv_2(x))
+        x = torch.relu(self.conv_3(x))  # (batch, f3, 16, 16)
+
+        x = torch.relu(self.up_1(x))  # (batch, u1, 32, 32)
+        x = torch.relu(self.refine_1(x))
+
+        x = torch.relu(self.up_2(x))  # (batch, u2, 64, 64)
+        x = torch.relu(self.refine_2(x))
+
+        x = torch.relu(self.up_3(x))  # (batch, u3, 128, 128)
+        x = torch.relu(self.refine_3(x))
+
+        out = self.out_conv(x)  # (batch, 1, 128, 128)
+        return out.squeeze(1)  # (batch, 128, 128)
