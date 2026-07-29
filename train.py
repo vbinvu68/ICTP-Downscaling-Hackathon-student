@@ -72,8 +72,18 @@ def load_static_orography(data_root: Path, predictors: xr.Dataset) -> xr.DataArr
     return orog_coarse
 
 
-def load_training_data(data_root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Load and standardize training predictors and precipitation target."""
+def load_training_data(
+    data_root: Path, val_fraction: float = 0.2
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Load predictors/target and split chronologically into train/val.
+
+    The split is time-based (last `val_fraction` of timesteps held out as
+    validation) rather than random, since these are daily time series and a
+    random shuffle would leak information between adjacent, highly
+    correlated days. Standardization statistics (mean/std) are computed from
+    the training portion only, so the validation set never leaks into the
+    normalization used at inference time.
+    """
     predictors_path = (
         data_root / "train" / "Emulator_hist_future" / "predictors"
         / "ACCESS-CM2_1961-1980_2080-2099.nc"
@@ -94,24 +104,50 @@ def load_training_data(data_root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
         orog_broadcast = orog_coarse.broadcast_like(predictors["time"])
         predictors = predictors.assign(orog=orog_broadcast)
 
-    mean_train = predictors.mean("time")
-    std_train = predictors.std("time").where(lambda da: da != 0, other=1.0)
-    x_stand = (predictors - mean_train) / std_train
+    n_time = predictors.sizes["time"]
+    n_val = int(round(n_time * val_fraction))
+    n_train = n_time - n_val
+    if n_train <= 0 or n_val <= 0:
+        raise ValueError(
+            f"val_fraction={val_fraction} leaves an empty split for "
+            f"n_time={n_time} (n_train={n_train}, n_val={n_val})."
+        )
 
-    x_arr = x_stand.to_array().transpose("time", "variable", "lat", "lon").values
-    y_stack = target.stack(gridpoint=("lat", "lon"))
-    y_arr = y_stack["pr"].values
+    predictors_train = predictors.isel(time=slice(0, n_train))
+    predictors_val = predictors.isel(time=slice(n_train, None))
+    target_train = target.isel(time=slice(0, n_train))
+    target_val = target.isel(time=slice(n_train, None))
+
+    # Stats from the training split only -- avoids validation-set leakage
+    # into normalization, and matches what make_submission.py will use at
+    # inference time (stats saved from a train.py run).
+    mean_train = predictors_train.mean("time")
+    std_train = predictors_train.std("time").where(lambda da: da != 0, other=1.0)
+
+    def _standardize_to_array(ds: xr.Dataset) -> np.ndarray:
+        x_stand = (ds - mean_train) / std_train
+        return x_stand.to_array().transpose("time", "variable", "lat", "lon").values
+
+    def _target_to_array(ds: xr.Dataset) -> np.ndarray:
+        return ds.stack(gridpoint=("lat", "lon"))["pr"].values
+
+    x_train = _standardize_to_array(predictors_train)
+    x_val = _standardize_to_array(predictors_val)
+    y_train = _target_to_array(target_train)
+    y_val = _target_to_array(target_val)
 
     stats = {
         "predictor_mean": mean_train,
         "predictor_std": std_train,
-        "n_predictors": x_arr.shape[1],
-        "n_outputs": y_arr.shape[1],
+        "n_predictors": x_train.shape[1],
+        "n_outputs": y_train.shape[1],
         "used_orography": orog_coarse is not None,
+        "n_train": n_train,
+        "n_val": n_val,
     }
     predictors.close()
     target.close()
-    return x_arr, y_arr, stats
+    return x_train, y_train, x_val, y_val, stats
 
 
 def _validate_model_name(name: str) -> str:
@@ -140,6 +176,12 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=32, help="Batch size.")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate.")
     parser.add_argument(
+        "--val-fraction",
+        type=float,
+        default=0.2,
+        help="Fraction of timesteps (from the end) held out for validation (default: 0.2).",
+    )
+    parser.add_argument(
         "--output-dir",
         default="outputs",
         help="Parent directory for named model folders (default: outputs).",
@@ -152,14 +194,19 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    x_arr, y_arr, stats = load_training_data(data_root)
+    x_train, y_train, x_val, y_val, stats = load_training_data(
+        data_root, val_fraction=args.val_fraction
+    )
     print(
-        f"Loaded {x_arr.shape[1]} predictor channels "
+        f"Loaded {x_train.shape[1]} predictor channels "
         f"(orography included: {stats['used_orography']})"
     )
+    print(f"Train timesteps: {stats['n_train']}, validation timesteps: {stats['n_val']}")
 
-    dataset = EmulationDataset(x_arr, y_arr)
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True)
+    train_dataset = EmulationDataset(x_train, y_train)
+    val_dataset = EmulationDataset(x_val, y_val)
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False)
 
     model = DeepESD(
         n_predictors=stats["n_predictors"],
@@ -170,8 +217,9 @@ def main() -> None:
 
     print(f"Training on {device} for {args.epochs} epochs...")
     for epoch in range(args.epochs):
-        epoch_loss = 0.0
-        for batch_x, batch_y in loader:
+        model.train()
+        train_loss = 0.0
+        for batch_x, batch_y in train_loader:
             batch_x = batch_x.to(device)
             batch_y = batch_y.to(device)
             optimizer.zero_grad()
@@ -179,8 +227,24 @@ def main() -> None:
             loss = loss_fn(outputs, batch_y)
             loss.backward()
             optimizer.step()
-            epoch_loss += loss.item() * batch_x.size(0)
-        print(f"Epoch {epoch + 1}/{args.epochs} - loss: {epoch_loss / len(dataset):.6f}")
+            train_loss += loss.item() * batch_x.size(0)
+        train_loss /= len(train_dataset)
+
+        model.eval()
+        val_loss = 0.0
+        with torch.no_grad():
+            for batch_x, batch_y in val_loader:
+                batch_x = batch_x.to(device)
+                batch_y = batch_y.to(device)
+                outputs = model(batch_x)
+                loss = loss_fn(outputs, batch_y)
+                val_loss += loss.item() * batch_x.size(0)
+        val_loss /= len(val_dataset)
+
+        print(
+            f"Epoch {epoch + 1}/{args.epochs} - "
+            f"train_loss: {train_loss:.6f} - val_loss: {val_loss:.6f}"
+        )
 
     model_path = output_dir / "model.pt"
     stats_path = output_dir / "predictor_stats.nc"
@@ -200,6 +264,10 @@ def main() -> None:
         "n_outputs": stats["n_outputs"],
         "grid_shape": [128, 128],
         "used_orography": stats["used_orography"],
+        "n_train": stats["n_train"],
+        "n_val": stats["n_val"],
+        "final_train_loss": train_loss,
+        "final_val_loss": val_loss,
     }
     (output_dir / "training_meta.json").write_text(json.dumps(meta, indent=2))
     print(f"Saved model '{model_name}' under {output_dir}")
