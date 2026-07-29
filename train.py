@@ -35,6 +35,43 @@ class EmulationDataset(Dataset):
         return self.x_data[idx], self.y_data[idx]
 
 
+def load_static_orography(data_root: Path, predictors: xr.Dataset) -> xr.DataArray | None:
+    """Load high-res orography and coarsen it to the 16x16 predictor grid.
+
+    Static_fields.nc holds `orog` on the 128x128 target grid (not the 16x16
+    predictor grid), so we block-average it down to 16x16 by the same factor
+    as the coarse predictors before it can be used as an extra input channel.
+    Returns None if the file is missing (orography is documented as optional).
+    """
+    static_path = (
+        data_root / "train" / "Emulator_hist_future" / "predictors" / "Static_fields.nc"
+    )
+    if not static_path.exists():
+        print(f"Static_fields.nc not found at {static_path}; skipping orography channel.")
+        return None
+
+    with xr.open_dataset(static_path) as static_ds:
+        orog = static_ds["orog"].load()
+
+    n_lat_target, n_lon_target = orog.sizes["lat"], orog.sizes["lon"]
+    n_lat_pred, n_lon_pred = predictors.sizes["lat"], predictors.sizes["lon"]
+    if n_lat_target % n_lat_pred != 0 or n_lon_target % n_lon_pred != 0:
+        raise ValueError(
+            f"orog grid ({n_lat_target}x{n_lon_target}) is not an integer multiple "
+            f"of the predictor grid ({n_lat_pred}x{n_lon_pred}); cannot block-average."
+        )
+    lat_factor = n_lat_target // n_lat_pred
+    lon_factor = n_lon_target // n_lon_pred
+
+    orog_coarse = orog.coarsen(lat=lat_factor, lon=lon_factor, boundary="trim").mean()
+    # Re-attach the predictor grid's own lat/lon coordinates so this array
+    # aligns exactly with the other predictor variables (avoids float
+    # coordinate mismatches between the two source grids).
+    orog_coarse = orog_coarse.assign_coords(lat=predictors["lat"], lon=predictors["lon"])
+    orog_coarse.name = "orog"
+    return orog_coarse
+
+
 def load_training_data(data_root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
     """Load and standardize training predictors and precipitation target."""
     predictors_path = (
@@ -49,6 +86,14 @@ def load_training_data(data_root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
     predictors = xr.open_dataset(predictors_path)
     target = xr.open_dataset(target_path)[["pr"]]
 
+    orog_coarse = load_static_orography(data_root, predictors)
+    if orog_coarse is not None:
+        # Orography has no time dimension; broadcast it to match the
+        # time-varying predictors so it can be concatenated as one more
+        # variable in the same Dataset.
+        orog_broadcast = orog_coarse.broadcast_like(predictors["time"])
+        predictors = predictors.assign(orog=orog_broadcast)
+
     mean_train = predictors.mean("time")
     std_train = predictors.std("time").where(lambda da: da != 0, other=1.0)
     x_stand = (predictors - mean_train) / std_train
@@ -62,6 +107,7 @@ def load_training_data(data_root: Path) -> tuple[np.ndarray, np.ndarray, dict]:
         "predictor_std": std_train,
         "n_predictors": x_arr.shape[1],
         "n_outputs": y_arr.shape[1],
+        "used_orography": orog_coarse is not None,
     }
     predictors.close()
     target.close()
@@ -107,6 +153,10 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     x_arr, y_arr, stats = load_training_data(data_root)
+    print(
+        f"Loaded {x_arr.shape[1]} predictor channels "
+        f"(orography included: {stats['used_orography']})"
+    )
 
     dataset = EmulationDataset(x_arr, y_arr)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True)
@@ -149,6 +199,7 @@ def main() -> None:
         "n_predictors": stats["n_predictors"],
         "n_outputs": stats["n_outputs"],
         "grid_shape": [128, 128],
+        "used_orography": stats["used_orography"],
     }
     (output_dir / "training_meta.json").write_text(json.dumps(meta, indent=2))
     print(f"Saved model '{model_name}' under {output_dir}")

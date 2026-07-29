@@ -15,6 +15,7 @@ import torch
 import xarray as xr
 
 from model import DeepESD
+from train import load_static_orography
 
 
 def _validate_model_name(name: str) -> str:
@@ -79,6 +80,17 @@ def main() -> None:
 
     predictors = xr.open_dataset(predictors_path)
     reference = xr.open_dataset(reference_path)
+
+    if bool(meta.get("used_orography", False)):
+        orog_coarse = load_static_orography(data_root, predictors)
+        if orog_coarse is None:
+            raise SystemExit(
+                "Model was trained with orography (used_orography=true in "
+                "training_meta.json) but Static_fields.nc is missing now; "
+                "cannot reproduce the same input channels for inference."
+            )
+        orog_broadcast = orog_coarse.broadcast_like(predictors["time"])
+        predictors = predictors.assign(orog=orog_broadcast)
 
     mean = stats["predictor_mean"].to_dataset(dim="predictor")
     std = stats["predictor_std"].to_dataset(dim="predictor")
