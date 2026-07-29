@@ -35,13 +35,23 @@ class EmulationDataset(Dataset):
         return self.x_data[idx], self.y_data[idx]
 
 
-def load_static_orography(data_root: Path, predictors: xr.Dataset) -> xr.DataArray | None:
+def load_static_orography(
+    data_root: Path, predictors: xr.Dataset, coarsen_method: str = "mean"
+) -> xr.DataArray | None:
     """Load high-res orography and coarsen it to the 16x16 predictor grid.
 
     Static_fields.nc holds `orog` on the 128x128 target grid (not the 16x16
-    predictor grid), so we block-average it down to 16x16 by the same factor
+    predictor grid), so we block-reduce it down to 16x16 by the same factor
     as the coarse predictors before it can be used as an extra input channel.
     Returns None if the file is missing (orography is documented as optional).
+
+    `coarsen_method` controls how each 8x8 block of high-res elevation is
+    reduced to one coarse value:
+      - "mean" (default): block-average. Smooths out peaks/valleys, giving
+        each coarse cell a representative average elevation.
+      - "max": block-maximum. Preserves the highest point in each block,
+        which may better signal "this coarse cell contains a mountain" for
+        orographic precipitation than a smoothed-out average would.
     """
     static_path = (
         data_root / "train" / "Emulator_hist_future" / "predictors" / "Static_fields.nc"
@@ -58,12 +68,19 @@ def load_static_orography(data_root: Path, predictors: xr.Dataset) -> xr.DataArr
     if n_lat_target % n_lat_pred != 0 or n_lon_target % n_lon_pred != 0:
         raise ValueError(
             f"orog grid ({n_lat_target}x{n_lon_target}) is not an integer multiple "
-            f"of the predictor grid ({n_lat_pred}x{n_lon_pred}); cannot block-average."
+            f"of the predictor grid ({n_lat_pred}x{n_lon_pred}); cannot block-reduce."
         )
     lat_factor = n_lat_target // n_lat_pred
     lon_factor = n_lon_target // n_lon_pred
 
-    orog_coarse = orog.coarsen(lat=lat_factor, lon=lon_factor, boundary="trim").mean()
+    coarsen_obj = orog.coarsen(lat=lat_factor, lon=lon_factor, boundary="trim")
+    if coarsen_method == "mean":
+        orog_coarse = coarsen_obj.mean()
+    elif coarsen_method == "max":
+        orog_coarse = coarsen_obj.max()
+    else:
+        raise ValueError(f"Unknown coarsen_method: {coarsen_method!r} (use 'mean' or 'max').")
+
     # Re-attach the predictor grid's own lat/lon coordinates so this array
     # aligns exactly with the other predictor variables (avoids float
     # coordinate mismatches between the two source grids).
@@ -73,7 +90,10 @@ def load_static_orography(data_root: Path, predictors: xr.Dataset) -> xr.DataArr
 
 
 def load_training_data(
-    data_root: Path, val_fraction: float = 0.2, use_orography: bool = True
+    data_root: Path,
+    val_fraction: float = 0.2,
+    use_orography: bool = True,
+    orography_coarsen_method: str = "mean",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Load predictors/target and split chronologically into train/val.
 
@@ -86,6 +106,8 @@ def load_training_data(
 
     Set `use_orography=False` to skip the orography channel entirely (e.g.
     for an apples-to-apples baseline comparison against a model that has it).
+    `orography_coarsen_method` is passed through to `load_static_orography`
+    ("mean" or "max").
     """
     predictors_path = (
         data_root / "train" / "Emulator_hist_future" / "predictors"
@@ -99,7 +121,11 @@ def load_training_data(
     predictors = xr.open_dataset(predictors_path)
     target = xr.open_dataset(target_path)[["pr"]]
 
-    orog_coarse = load_static_orography(data_root, predictors) if use_orography else None
+    orog_coarse = (
+        load_static_orography(data_root, predictors, coarsen_method=orography_coarsen_method)
+        if use_orography
+        else None
+    )
     if orog_coarse is not None:
         # Orography has no time dimension; broadcast it to match the
         # time-varying predictors so it can be concatenated as one more
@@ -191,6 +217,13 @@ def main() -> None:
         "(useful for an apples-to-apples baseline comparison).",
     )
     parser.add_argument(
+        "--orography-coarsen-method",
+        choices=["mean", "max"],
+        default="mean",
+        help="How to reduce each 8x8 block of high-res elevation to one coarse value: "
+        "'mean' (default, smooths peaks) or 'max' (preserves the highest point per block).",
+    )
+    parser.add_argument(
         "--output-dir",
         default="outputs",
         help="Parent directory for named model folders (default: outputs).",
@@ -204,7 +237,10 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     x_train, y_train, x_val, y_val, stats = load_training_data(
-        data_root, val_fraction=args.val_fraction, use_orography=not args.no_orography
+        data_root,
+        val_fraction=args.val_fraction,
+        use_orography=not args.no_orography,
+        orography_coarsen_method=args.orography_coarsen_method,
     )
     print(
         f"Loaded {x_train.shape[1]} predictor channels "
@@ -273,6 +309,7 @@ def main() -> None:
         "n_outputs": stats["n_outputs"],
         "grid_shape": [128, 128],
         "used_orography": stats["used_orography"],
+        "orography_coarsen_method": args.orography_coarsen_method,
         "n_train": stats["n_train"],
         "n_val": stats["n_val"],
         "final_train_loss": train_loss,

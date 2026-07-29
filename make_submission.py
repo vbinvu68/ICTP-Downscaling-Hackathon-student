@@ -82,7 +82,8 @@ def main() -> None:
     reference = xr.open_dataset(reference_path)
 
     if bool(meta.get("used_orography", False)):
-        orog_coarse = load_static_orography(data_root, predictors)
+        coarsen_method = meta.get("orography_coarsen_method", "mean")
+        orog_coarse = load_static_orography(data_root, predictors, coarsen_method=coarsen_method)
         if orog_coarse is None:
             raise SystemExit(
                 "Model was trained with orography (used_orography=true in "
