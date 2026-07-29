@@ -73,7 +73,7 @@ def load_static_orography(data_root: Path, predictors: xr.Dataset) -> xr.DataArr
 
 
 def load_training_data(
-    data_root: Path, val_fraction: float = 0.2
+    data_root: Path, val_fraction: float = 0.2, use_orography: bool = True
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
     """Load predictors/target and split chronologically into train/val.
 
@@ -83,6 +83,9 @@ def load_training_data(
     correlated days. Standardization statistics (mean/std) are computed from
     the training portion only, so the validation set never leaks into the
     normalization used at inference time.
+
+    Set `use_orography=False` to skip the orography channel entirely (e.g.
+    for an apples-to-apples baseline comparison against a model that has it).
     """
     predictors_path = (
         data_root / "train" / "Emulator_hist_future" / "predictors"
@@ -96,7 +99,7 @@ def load_training_data(
     predictors = xr.open_dataset(predictors_path)
     target = xr.open_dataset(target_path)[["pr"]]
 
-    orog_coarse = load_static_orography(data_root, predictors)
+    orog_coarse = load_static_orography(data_root, predictors) if use_orography else None
     if orog_coarse is not None:
         # Orography has no time dimension; broadcast it to match the
         # time-varying predictors so it can be concatenated as one more
@@ -182,6 +185,12 @@ def main() -> None:
         help="Fraction of timesteps (from the end) held out for validation (default: 0.2).",
     )
     parser.add_argument(
+        "--no-orography",
+        action="store_true",
+        help="Disable the orography input channel, even if Static_fields.nc is available "
+        "(useful for an apples-to-apples baseline comparison).",
+    )
+    parser.add_argument(
         "--output-dir",
         default="outputs",
         help="Parent directory for named model folders (default: outputs).",
@@ -195,7 +204,7 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     x_train, y_train, x_val, y_val, stats = load_training_data(
-        data_root, val_fraction=args.val_fraction
+        data_root, val_fraction=args.val_fraction, use_orography=not args.no_orography
     )
     print(
         f"Loaded {x_train.shape[1]} predictor channels "
