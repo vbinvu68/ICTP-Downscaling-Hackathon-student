@@ -78,6 +78,15 @@ pip install -r requirements.txt
 
 Use `requirements/torch-cu118.txt` rather than a plain `pip install torch` — default wheels may pull a newer CUDA build that fails on Leonardo’s driver.
 
+### Access a GPU compute node
+To access a GPU compute node in Leonardo with a trial account you must run the following in the login node:
+
+```bash
+srun -A tra26_ictpai   -p boost_usr_prod   --gres=gpu:1   --time=01:00:00   -N 1   --ntasks-per-node=1   --cpus-per-task=8   --pty bash
+```
+
+Once you have passed the queue you will get access to a node with one A100 GPU.
+
 ### Activate on a GPU compute node
 
 After `salloc` / `srun` (or inside a batch job), load the same modules and activate the env:
