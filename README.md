@@ -122,6 +122,10 @@ This saves:
 
 Train another variant with a different `--model-name` (e.g. `deepesd_v2`) when you experiment.
 
+## 3.1 Evaluate your model internally
+
+If you want to plot some maps or run some evaluation in your model you can see some examples on how to do it in the officla CORDEX-ML-Bench repository: https://github.com/WCRP-CORDEX/ml-benchmark/
+
 ## 4. Generate your submission
 
 Select which trained model to use with `--model-name`, then write a single NetCDF **in your working directory**:
